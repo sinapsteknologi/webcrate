@@ -1,0 +1,18 @@
+[package]
+name = "webcrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "webcrate"
+path = "src/main.rs"
+
+[dependencies]
+webcrate-core = { path = "../core" }
+clap.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
