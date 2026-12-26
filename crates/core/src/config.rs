@@ -11,6 +11,7 @@ use crate::error::{Result, WebCrateError};
 #[serde(default)]
 pub struct WebCrateConfig {
     pub schema_version: u32,
+    pub defaults: InstallDefaultsConfig,
     pub active: ActiveVersions,
     pub services: ServicesConfig,
     pub daemon: DaemonConfig,
@@ -24,6 +25,7 @@ impl Default for WebCrateConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            defaults: InstallDefaultsConfig::default(),
             active: ActiveVersions::default(),
             services: ServicesConfig::default(),
             daemon: DaemonConfig::default(),
@@ -31,6 +33,75 @@ impl Default for WebCrateConfig {
             tls: TlsConfig::default(),
             sites: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReleaseChannel {
+    /// Prefer the latest Long Term Support / Stable / mature release branch.
+    #[default]
+    Lts,
+    /// Prefer the newest available stable/mainline release branch.
+    Latest,
+}
+
+impl ReleaseChannel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReleaseChannel::Lts => "lts",
+            ReleaseChannel::Latest => "latest",
+        }
+    }
+}
+
+impl fmt::Display for ReleaseChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ReleaseChannel {
+    type Err = WebCrateError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "lts" | "stable" => Ok(ReleaseChannel::Lts),
+            "latest" | "current" | "mainline" => Ok(ReleaseChannel::Latest),
+            other => Err(WebCrateError::ConfigValidation(format!(
+                "unknown release channel '{other}'; expected 'lts' or 'latest'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstallDefaultsConfig {
+    /// Default channel used by `webcrate install` when no version is specified.
+    pub channel: ReleaseChannel,
+    pub nginx: Option<String>,
+    pub php: Option<String>,
+    pub mariadb: Option<String>,
+    pub mailpit: Option<String>,
+    pub valkey: Option<String>,
+    pub node: Option<String>,
+    pub composer: Option<String>,
+}
+
+impl InstallDefaultsConfig {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let raw = match key {
+            "nginx" => self.nginx.as_deref(),
+            "php" => self.php.as_deref(),
+            "mariadb" => self.mariadb.as_deref(),
+            "mailpit" => self.mailpit.as_deref(),
+            "valkey" => self.valkey.as_deref(),
+            "node" => self.node.as_deref(),
+            "composer" => self.composer.as_deref(),
+            _ => None,
+        };
+        raw.map(str::trim).filter(|s| !s.is_empty())
     }
 }
 

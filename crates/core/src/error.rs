@@ -66,6 +66,9 @@ pub enum WebCrateError {
 
     #[error("Administrator elevation required for {action}. {hint}")]
     ElevationRequired { action: String, hint: String },
+
+    #[error("Download/extract error: {0}")]
+    Download(String),
 }
 
 pub type Result<T> = std::result::Result<T, WebCrateError>;

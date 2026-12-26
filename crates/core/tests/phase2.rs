@@ -120,6 +120,16 @@ fn shims_respect_existing_system_composer_and_npm_and_export_env() {
     assert!(report.activate_cmd.is_file());
     assert!(report.activate_ps1.is_file());
 
+    // When webcrate.exe is deployed in the workspace root, shims sync writes shims/webcrate.cmd
+    touch(&layout.root().join("webcrate.exe"));
+    let report_wc = sync_shims(&layout, &cfg, false, &synthetic_path).unwrap();
+    let wc_shim = layout.shims_dir().join("webcrate.cmd");
+    assert!(wc_shim.is_file());
+    let wc_body = fs::read_to_string(&wc_shim).unwrap();
+    assert!(wc_body.contains("WEBCRATE_ROOT="));
+    assert!(wc_body.contains("webcrate.exe"));
+    assert!(report_wc.entries.iter().any(|e| e.name == "webcrate"));
+
     // With force=true, composer & npm shims are generated and override system PATH
     let forced = sync_shims(&layout, &cfg, true, &synthetic_path).unwrap();
     let forced_composer = forced.entries.iter().find(|e| e.name == "composer").unwrap();

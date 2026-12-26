@@ -5,8 +5,10 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
+use webcrate_core::catalog::{self, CatalogTarget};
 use webcrate_core::daemon::{run_daemon, DaemonClient, DaemonRequest, DaemonResponse};
 use webcrate_core::doctor::{self, CheckStatus};
+use webcrate_core::downloader;
 use webcrate_core::hosts::{self, HostsSyncResult, WINDOWS_HOSTS_PATH};
 use webcrate_core::process::tail_log;
 use webcrate_core::scanner::{scan_all, scan_tool, select_version, ToolKind};
@@ -15,7 +17,7 @@ use webcrate_core::shims::{self, ShellKind, ShimStatus};
 use webcrate_core::sites::{AddSiteParams, SiteManager};
 use webcrate_core::templates;
 use webcrate_core::tls;
-use webcrate_core::{SitePreset, WorkspaceLayout};
+use webcrate_core::{ReleaseChannel, SitePreset, WorkspaceLayout};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -50,6 +52,45 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show official download links and one-line install commands for portable binaries.
+    #[command(alias = "sources")]
+    Catalog {
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, extract, and activate portable binaries directly from official sources.
+    #[command(alias = "download")]
+    Install {
+        /// Target package (nginx, php, mariadb, mailpit, valkey/garnet, node, composer, cacert).
+        tool: Option<String>,
+        /// Optional version or branch prefix (e.g. 8.4, 11.4, 22). Overrides webcrate.toml [defaults].
+        version: Option<String>,
+        /// Release channel override (lts or latest). Defaults to webcrate.toml [defaults].channel.
+        #[arg(long, value_enum)]
+        channel: Option<CliChannel>,
+        /// Download from a custom URL instead of auto-resolving.
+        #[arg(long)]
+        url: Option<String>,
+        /// Install the core LEMP stack (nginx, php, mariadb, mailpit, cacert).
+        #[arg(long)]
+        stack: bool,
+        /// Include Valkey/Garnet when using --stack.
+        #[arg(long)]
+        with_valkey: bool,
+        /// Include Node.js when using --stack.
+        #[arg(long)]
+        with_node: bool,
+        /// Include Composer PHAR when using --stack.
+        #[arg(long)]
+        with_composer: bool,
+        /// Extract into lib/ without changing active version in webcrate.toml.
+        #[arg(long)]
+        no_activate: bool,
+        /// Resolve and show the download URL without downloading.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Switch the active version of a tool and re-render configs.
     Use {
         /// Tool name (nginx, php, mariadb, mailpit, valkey, node, composer).
@@ -66,12 +107,14 @@ enum Commands {
         command: ConfigCommands,
     },
     /// Start the background daemon (if needed) and launch services.
-    Up {
+    #[command(alias = "up")]
+    Start {
         /// Optional subset of services to start (nginx, php-cgi, mariadb, mailpit, valkey).
         services: Vec<String>,
     },
     /// Stop running services (and shut down the daemon when stopping all).
-    Down {
+    #[command(alias = "down")]
+    Stop {
         /// Optional subset of services to stop.
         services: Vec<String>,
         /// Keep the background daemon running after stopping all services.
@@ -172,6 +215,21 @@ enum ShimsCommands {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliChannel {
+    Lts,
+    Latest,
+}
+
+impl From<CliChannel> for ReleaseChannel {
+    fn from(value: CliChannel) -> Self {
+        match value {
+            CliChannel::Lts => ReleaseChannel::Lts,
+            CliChannel::Latest => ReleaseChannel::Latest,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -315,11 +373,157 @@ async fn main() -> Result<()> {
                 }
             }
             println!("\nNext steps:");
-            println!("  1. Extract portable binaries into lib/<tool>/<version>/");
-            println!("  2. Run `webcrate list`");
-            println!("  3. Run `webcrate use <tool> <version>`");
-            println!("  4. Run `webcrate shims sync`");
-            println!("  5. Run `webcrate up`");
+            println!("  1. View official links:  webcrate catalog");
+            println!("  2. Download full stack:  webcrate install --stack");
+            println!("     (or extract zips manually into lib/<tool>/<version>/)");
+            println!("  3. Sync CLI shims:       webcrate shims sync");
+            println!("  4. Start services:       webcrate start");
+        }
+        Commands::Catalog { json } => {
+            let entries = catalog::official_catalog();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                println!(
+                    "{:<10} {:<44} {}",
+                    "TOOL", "OFFICIAL DOWNLOAD PAGE", "INSTALL COMMAND"
+                );
+                println!("{}", "-".repeat(86));
+                for e in &entries {
+                    println!("{:<10} {:<44} {}", e.id, e.official_page, e.install_cmd);
+                    println!("           {} -> {}", e.notes, e.target_dir);
+                }
+            }
+        }
+        Commands::Install {
+            tool,
+            version,
+            channel,
+            url,
+            stack,
+            with_valkey,
+            with_node,
+            with_composer,
+            no_activate,
+            dry_run,
+        } => {
+            use std::io::Write;
+
+            let layout = WorkspaceLayout::discover(cli.root.as_deref())?;
+            let mut config = layout.load_config()?;
+            let client = downloader::build_http_client()?;
+            let effective_channel = channel
+                .map(ReleaseChannel::from)
+                .unwrap_or(config.defaults.channel);
+
+            let plan: Vec<(CatalogTarget, Option<String>)> = if stack {
+                let mut list = vec![
+                    (CatalogTarget::Nginx, None),
+                    (CatalogTarget::Php, None),
+                    (CatalogTarget::MariaDb, None),
+                    (CatalogTarget::Mailpit, None),
+                    (CatalogTarget::Cacert, None),
+                ];
+                if with_valkey {
+                    list.push((CatalogTarget::Valkey, None));
+                }
+                if with_node {
+                    list.push((CatalogTarget::Node, None));
+                }
+                if with_composer {
+                    list.push((CatalogTarget::Composer, None));
+                }
+                list
+            } else {
+                let Some(tool_str) = tool else {
+                    bail!("Specify a package name (e.g. `webcrate install php 8.4`) or pass `--stack`. Run `webcrate catalog` to see available packages.");
+                };
+                vec![(CatalogTarget::from_str(&tool_str)?, version)]
+            };
+
+            if url.is_some() && plan.len() > 1 {
+                bail!("--url can only be used when installing a single package.");
+            }
+
+            if dry_run {
+                println!(
+                    "Channel: {} (configure in webcrate.toml [defaults])",
+                    effective_channel
+                );
+            }
+
+            for (target, ver_opt) in plan {
+                let pinned_ver = ver_opt
+                    .or_else(|| config.defaults.get(target.as_str()).map(String::from));
+                let artifact = if let Some(custom_url) = url.as_deref() {
+                    downloader::artifact_from_custom_url(
+                        target,
+                        custom_url,
+                        pinned_ver.as_deref(),
+                    )?
+                } else {
+                    catalog::resolve_artifact(
+                        &client,
+                        target,
+                        pinned_ver.as_deref(),
+                        effective_channel,
+                    )
+                    .await?
+                };
+
+                if dry_run {
+                    println!(
+                        "[dry-run] {:<8} {} -> {}",
+                        artifact.target.as_str(),
+                        artifact.version,
+                        artifact.download_url
+                    );
+                    println!("          target folder: {}", artifact.folder_name);
+                    continue;
+                }
+
+                println!(
+                    "Downloading {} ({}) from {}",
+                    artifact.target, artifact.version, artifact.download_url
+                );
+                let mut last_pct: u64 = 101;
+                let res = downloader::install_artifact(
+                    &client,
+                    &layout,
+                    &mut config,
+                    &artifact,
+                    !no_activate,
+                    |prog| {
+                        let mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
+                        if let Some(total) = prog.total_bytes {
+                            if total > 0 {
+                                let pct = (prog.downloaded_bytes * 100) / total;
+                                if pct != last_pct && (pct % 5 == 0 || pct == 100) {
+                                    last_pct = pct;
+                                    let total_mb = total as f64 / (1024.0 * 1024.0);
+                                    eprint!("\r  {mb:.1} / {total_mb:.1} MB ({pct}%)   ");
+                                    let _ = std::io::stderr().flush();
+                                }
+                            }
+                        } else {
+                            eprint!("\r  {mb:.1} MB downloaded...   ");
+                            let _ = std::io::stderr().flush();
+                        }
+                    },
+                )
+                .await?;
+                eprintln!();
+                let active_note = if res.activated { " [activated]" } else { "" };
+                println!(
+                    "  Installed {} -> {}{active_note}",
+                    res.target,
+                    res.installed_path.display()
+                );
+            }
+
+            if !dry_run {
+                println!("\nDone. Run `webcrate shims sync` and `webcrate start` to start.");
+            }
         }
         Commands::List { tool, json } => {
             let layout = WorkspaceLayout::discover(cli.root.as_deref())?;
@@ -410,7 +614,7 @@ async fn main() -> Result<()> {
                 }
             }
         },
-        Commands::Up { services } => {
+        Commands::Start { services } => {
             let layout = WorkspaceLayout::discover(cli.root.as_deref())?;
             let parsed = parse_services(&services)?;
             let exe = std::env::current_exe().context("cannot determine webcrate executable")?;
@@ -420,7 +624,7 @@ async fn main() -> Result<()> {
                 .await?;
             print_daemon_response(resp)?;
         }
-        Commands::Down {
+        Commands::Stop {
             services,
             keep_daemon,
         } => {

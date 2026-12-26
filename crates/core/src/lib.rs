@@ -1,6 +1,8 @@
+pub mod catalog;
 pub mod config;
 pub mod daemon;
 pub mod doctor;
+pub mod downloader;
 pub mod error;
 pub mod hosts;
 pub mod layout;
@@ -12,7 +14,10 @@ pub mod sites;
 pub mod templates;
 pub mod tls;
 
-pub use config::{ShimsConfig, SiteConfig, SitePreset, TlsConfig, ValkeyConfig, WebCrateConfig};
+pub use config::{
+    InstallDefaultsConfig, ReleaseChannel, ShimsConfig, SiteConfig, SitePreset, TlsConfig,
+    ValkeyConfig, WebCrateConfig,
+};
 pub use error::{Result, WebCrateError};
 pub use layout::{canonicalize_clean, strip_verbatim_prefix, to_slash_path, WorkspaceLayout};
 pub use scanner::{InstalledBinary, ToolKind};

@@ -7,6 +7,8 @@ Portable, drop-in web development environment for Windows built in Rust.
 - `crates/core` (`webcrate-core`): Reusable library with zero CLI coupling (ready for a future Tauri GUI):
   - Portable directory layout (`layout.rs`) with Windows `\\?\` verbatim prefix stripping
   - TOML config schema and atomic persistence (`config.rs`)
+  - Official library catalog & live LTS-first URL resolver (`catalog.rs`)
+  - Streaming downloader & Zip-Slip-safe extractor (`downloader.rs`)
   - Drop-in binary scanner & version switcher (`scanner.rs`)
   - Dynamic config template renderer (`templates.rs`) for `nginx.conf`, site vhosts (HTTP + HTTPS), `php.ini`, `php-cli.ini`, `my.ini`, and `valkey.conf`
   - Site preset manager (`sites.rs`) for `laravel`, `wordpress`, and `proxy`
@@ -22,52 +24,66 @@ Portable, drop-in web development environment for Windows built in Rust.
 ## Portable Workspace Layout
 
 ```text
-<root>/
-  webcrate.toml
-  lib/        # drop-in extracted binaries: nginx/, php/, mariadb/, mailpit/, valkey/, node/, composer/
-  etc/        # dynamically rendered configs: nginx/sites/, php/, mariadb/, valkey/, ssl/certs/
-  data/       # runtime state: mariadb/, valkey/, mailpit/, cache/, nginx/temp/, php/{sessions,tmp,opcache}, logs/, run/
-  shims/      # conflict-free CLI shims + activate.cmd / activate.ps1
-  www/        # default web root
+<working-dir>/
+  webcrate.exe    # deployed binary (repo source can stay separate)
+  webcrate.toml   # ports, [defaults] channel/pins, active versions, sites
+  lib/            # drop-in binaries: nginx/, php/, mariadb/, mailpit/, valkey/, node/, composer/
+  etc/            # dynamically rendered configs: nginx/sites/, php/, mariadb/, valkey/, ssl/certs/
+  data/           # runtime state: mariadb/, valkey/, mailpit/, cache/, nginx/temp/, php/{sessions,tmp,opcache}, logs/, run/
+  shims/          # conflict-free CLI shims + webcrate.cmd + activate.cmd / activate.ps1
+  www/            # default web root
 ```
 
 ## Quick Start
 
+### 1. Deploy to a portable working directory (one time from this repo)
+
 ```powershell
-# 1. Build WebCrate
-cargo build --workspace
-
-# 2. Initialize a portable workspace
-.\target\debug\webcrate.exe init D:\webcrate
-
-# 3. Extract portable binaries into D:\webcrate\lib\<tool>\<version>\
-# 4. Discover and activate versions
-.\target\debug\webcrate.exe --root D:\webcrate list
-.\target\debug\webcrate.exe --root D:\webcrate use php 8.4
-.\target\debug\webcrate.exe --root D:\webcrate use nginx 1.26
-.\target\debug\webcrate.exe --root D:\webcrate use mariadb 11.4
-.\target\debug\webcrate.exe --root D:\webcrate use mailpit 1.21
-.\target\debug\webcrate.exe --root D:\webcrate use valkey 8.0   # optional (Valkey or Garnet)
-
-# 5. Generate conflict-free shims (respects existing system composer/npm/npx/pnpm)
-.\target\debug\webcrate.exe --root D:\webcrate shims sync
-.\target\debug\webcrate.exe --root D:\webcrate env --shell powershell | Invoke-Expression
-# Or in CMD: call D:\webcrate\shims\activate.cmd
-# Verify which binaries resolve (including `laravel new`):
-.\target\debug\webcrate.exe --root D:\webcrate env --check
-
-# 6. Add sites (with optional local HTTPS)
-.\target\debug\webcrate.exe --root D:\webcrate site add myapp.test --preset laravel --docroot www/myapp --tls
-.\target\debug\webcrate.exe --root D:\webcrate site add blog.test --preset wordpress --docroot www/blog --tls
-.\target\debug\webcrate.exe --root D:\webcrate site add api.test --preset proxy --upstream http://127.0.0.1:8080 --tls
-
-# 7. Trust local HTTPS CA & sync hosts file (Admin terminal for hosts sync)
-.\target\debug\webcrate.exe --root D:\webcrate tls trust
-.\target\debug\webcrate.exe --root D:\webcrate hosts sync
-
-# 8. Diagnostics & start/stop services
-.\target\debug\webcrate.exe --root D:\webcrate doctor
-.\target\debug\webcrate.exe --root D:\webcrate up
-.\target\debug\webcrate.exe --root D:\webcrate status
-.\target\debug\webcrate.exe --root D:\webcrate down
+# Builds release webcrate.exe, deploys to D:\webcrate, runs init & shims sync
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Path D:\webcrate -AddToUserPath
 ```
+
+*(Optional flags: `-DebugBuild` for faster compile during development. Alternative global install: `cargo install --path crates/cli`.)*
+
+### 2. Work entirely from `D:\webcrate`
+
+Open a new terminal (if you used `-AddToUserPath`) or run `.\shims\activate.ps1` / `call .\shims\activate.cmd`:
+
+```powershell
+cd D:\webcrate
+
+# See official download links
+webcrate catalog
+
+# Download, extract, and activate latest LTS stack automatically
+webcrate install --stack
+# Optional extras: --with-valkey --with-node --with-composer
+# Override channel (--channel latest) or pin versions in webcrate.toml [defaults]
+webcrate install php 8.4
+webcrate install --dry-run --stack
+
+# Sync conflict-free CLI shims (respects existing system composer/npm/npx/pnpm)
+webcrate shims sync
+webcrate env --check
+
+# Add sites (with optional local HTTPS)
+webcrate site add myapp.test --preset laravel --docroot www/myapp --tls
+webcrate site add blog.test --preset wordpress --docroot www/blog --tls
+webcrate site add api.test --preset proxy --upstream http://127.0.0.1:8080 --tls
+
+# Trust local HTTPS CA & sync hosts file (Admin terminal for hosts sync)
+webcrate tls trust
+webcrate hosts sync
+
+# Diagnostics & lifecycle commands (aliases: up/down)
+webcrate doctor
+webcrate start
+webcrate status
+webcrate restart
+webcrate stop
+```
+
+## Configuration (`webcrate.toml`)
+
+- **`[defaults]`**: set `channel = "lts"` (default) or `"latest"`, and optionally pin versions (`php = "8.4"`, `mariadb = "11.4"`, `node = "22"`).
+- **`[services.*]`**: configure ports for Nginx (`http_port`, `https_port`), PHP-CGI pool (`fastcgi_base_port`, `pool_size`), MariaDB (`port`), Mailpit (`smtp_port`, `ui_port`), and Valkey/Garnet (`port`).

@@ -348,6 +348,39 @@ pub fn sync_shims(
         });
     process_shim("valkey-cli", valkey_cli_spec)?;
 
+    // Generate webcrate.cmd shim pointing to the deployed executable (or current webcrate binary).
+    let root_exe = layout.root().join("webcrate.exe");
+    let bin_exe = layout.root().join("bin").join("webcrate.exe");
+    let current_webcrate = std::env::current_exe().ok().filter(|p| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("webcrate"))
+    });
+    let webcrate_exe = if root_exe.is_file() {
+        Some(root_exe)
+    } else if bin_exe.is_file() {
+        Some(bin_exe)
+    } else {
+        current_webcrate
+    };
+    if let Some(exe) = webcrate_exe {
+        let shim_path = shims_dir.join("webcrate.cmd");
+        let body = format!(
+            "@echo off\r\nset \"WEBCRATE_ROOT={}\"\r\n\"{}\" %*\r\n",
+            layout.root().display(),
+            exe.display()
+        );
+        fs::write(&shim_path, body)?;
+        entries.push(ShimReportEntry {
+            name: "webcrate".to_string(),
+            status: ShimStatus::Generated {
+                shim_path,
+                target: exe,
+                shadowed_system: None,
+            },
+        });
+    }
+
     // Generate activate.cmd and activate.ps1 helper scripts.
     let plan = build_env_plan(layout, config, path_env, false);
     let activate_cmd = shims_dir.join("activate.cmd");

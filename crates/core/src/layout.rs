@@ -146,6 +146,7 @@ echo \"SAPI: \" . PHP_SAPI . \"\\n\";\n",
             self.data_composer_bin_dir(),
             self.data_npm_cache_dir(),
             self.data_pnpm_dir(),
+            self.data_downloads_dir(),
             self.data_nginx_temp_dir(),
             self.data_nginx_temp_dir().join("client_body"),
             self.data_nginx_temp_dir().join("proxy"),
@@ -271,6 +272,10 @@ echo \"SAPI: \" . PHP_SAPI . \"\\n\";\n",
 
     pub fn data_pnpm_dir(&self) -> PathBuf {
         self.data_cache_dir().join("pnpm")
+    }
+
+    pub fn data_downloads_dir(&self) -> PathBuf {
+        self.data_cache_dir().join("downloads")
     }
 
     pub fn data_nginx_temp_dir(&self) -> PathBuf {
