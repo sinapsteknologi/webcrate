@@ -87,3 +87,12 @@ webcrate stop
 
 - **`[defaults]`**: set `channel = "lts"` (default) or `"latest"`, and optionally pin versions (`php = "8.4"`, `mariadb = "11.4"`, `node = "22"`).
 - **`[services.*]`**: configure ports for Nginx (`http_port`, `https_port`), PHP-CGI pool (`fastcgi_base_port`, `pool_size`), MariaDB (`port`), Mailpit (`smtp_port`, `ui_port`), and Valkey/Garnet (`port`).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
